@@ -45,3 +45,23 @@ matplotlib>=3.8.0
 
 # Configuration
 omegaconf>=2.3.0
+
+# ── v2: Database + Auth + Object Storage ──────────────────────────────────
+# PostgreSQL async driver + ORM + migrations
+sqlmodel>=0.0.21
+asyncpg>=0.29.0
+greenlet>=3.0.0
+alembic>=1.13.0
+
+# JWT authentication
+python-jose[cryptography]>=3.3.0
+passlib[bcrypt]>=1.7.4
+
+# MinIO object storage client
+minio>=7.2.0
+
+# Pydantic settings (reads .env)
+pydantic-settings>=2.2.0
+
+# Email validation (used in user creation schema)
+email-validator>=2.1.0

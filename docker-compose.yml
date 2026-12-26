@@ -1,64 +1,191 @@
-# TBSentinel — the whole system in two containers.
+# TBSentinel — Multi-service Docker Compose configuration.
 #
-#   docker compose up --build          # build and start API + dashboard
+# Services
+# --------
+#   postgres   — PostgreSQL 16 (persistent via named volume)
+#   minio      — MinIO S3-compatible object storage (CXR images + Grad-CAM)
+#   api        — FastAPI inference + auth + assessment API (port 8000)
+#   frontend   — React + Vite + Tailwind + shadcn/ui on Nginx (port 3000)
+#   dashboard  — Streamlit clinical research dashboard (port 8501)
+#
+# Quick start
+# -----------
+#   docker compose up --build          # build and start all services
 #   docker compose up --build -d       # same, detached
-#   docker compose logs -f api         # follow the inference log
-#   docker compose down                # stop (weights and records are kept)
+#   docker compose logs -f api         # follow the API log
+#   docker compose down                # stop (data in volumes survives)
 #
-# Then open http://localhost:8501 and sign in (demo credentials: admin /
-# tbsentinel2026 — set TBSENTINEL_PASSWORD to replace them, see below).
-#
-# Both ports are published on 127.0.0.1 only. The containers listen on 0.0.0.0
-# internally, because a published port cannot reach a loopback-only listener, but
-# nothing outside this machine can connect: the API is unauthenticated by design
-# and the dashboard is login-gated.
+# Access points:
+#   http://localhost:3000   — React Clinical Application (admin / tbsentinel2026)
+#   http://localhost:8000/docs — Swagger / OpenAPI documentation
+#   http://localhost:8501   — Streamlit Research Dashboard
+#   http://localhost:9001   — MinIO Console (tbsentinel / tbsentinel_secret)
 
 name: tbsentinel
 
+# ---------------------------------------------------------------------------
+# Shared settings
+# ---------------------------------------------------------------------------
+x-db-env: &db-env
+  DATABASE_URL: postgresql+asyncpg://tbsentinel:tbsentinel@postgres:5432/tbsentinel
+  ALEMBIC_DATABASE_URL: postgresql+asyncpg://tbsentinel:tbsentinel@postgres:5432/tbsentinel
+
+x-minio-env: &minio-env
+  MINIO_ENDPOINT: minio:9000
+  MINIO_PUBLIC_ENDPOINT: localhost:9000
+  MINIO_ACCESS_KEY: tbsentinel
+  MINIO_SECRET_KEY: tbsentinel_secret
+  MINIO_SECURE: "false"
+
+x-jwt-env: &jwt-env
+  SECRET_KEY: ${SECRET_KEY:-change-me-in-production-use-openssl-rand-hex-32!!}
+  ALGORITHM: HS256
+  ACCESS_TOKEN_EXPIRE_MINUTES: "60"
+  REFRESH_TOKEN_EXPIRE_DAYS: "7"
+
+# ---------------------------------------------------------------------------
+# Services
+# ---------------------------------------------------------------------------
 services:
+
+  # ── PostgreSQL ─────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: tbsentinel-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tbsentinel
+      POSTGRES_PASSWORD: tbsentinel
+      POSTGRES_DB: tbsentinel
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tbsentinel -d tbsentinel"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── MinIO ──────────────────────────────────────────────────────────────
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: tbsentinel-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: tbsentinel
+      MINIO_ROOT_PASSWORD: tbsentinel_secret
+    ports:
+      - "127.0.0.1:9000:9000"   # S3 API
+      - "127.0.0.1:9001:9001"   # web console
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ── FastAPI (inference + auth + assessment API) ─────────────────────────
   api:
     build:
       context: .
       dockerfile: docker/Dockerfile.api
       args:
-        # CPU wheels by default. On a CUDA host with the NVIDIA runtime:
-        #   TORCH_INDEX_URL=https://download.pytorch.org/whl/cu121 docker compose up --build
         TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
     image: tbsentinel-api:latest
     container_name: tbsentinel-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
     environment:
+      <<: [*db-env, *minio-env, *jwt-env]
       TBSENTINEL_API_HOST: 0.0.0.0
       TBSENTINEL_API_PORT: "8000"
+      TBSENTINEL_ADMIN_USERNAME: ${TBSENTINEL_ADMIN_USERNAME:-admin}
+      TBSENTINEL_ADMIN_EMAIL: ${TBSENTINEL_ADMIN_EMAIL:-admin@tbsentinel.local}
+      TBSENTINEL_ADMIN_PASSWORD: ${TBSENTINEL_ADMIN_PASSWORD:-tbsentinel2026}
+      CORS_ORIGINS: "http://localhost:5173,http://localhost:3000,http://127.0.0.1:3000,http://localhost:8501"
+      ENVIRONMENT: production
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
-      # Weights stay on the host: mounted read-only, never baked into the image.
+      # Model weights — mounted read-only; retraining never forces a rebuild
       - ./artifacts/checkpoints:/app/artifacts/checkpoints:ro
-      # Config is mounted so thresholds, colormap and clinical copy can be edited
-      # and picked up with `docker compose restart api` rather than a rebuild.
+      # Hydra configs — editable without rebuild
       - ./configs:/app/configs:ro
-    restart: unless-stopped
+    healthcheck:
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
 
+  # ── React Frontend (SPA + Nginx reverse proxy) ──────────────────────────
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.react
+    image: tbsentinel-frontend:latest
+    container_name: tbsentinel-frontend
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  # ── Streamlit dashboard ─────────────────────────────────────────────────
   dashboard:
     build:
       context: .
       dockerfile: docker/Dockerfile.frontend
     image: tbsentinel-dashboard:latest
     container_name: tbsentinel-dashboard
+    restart: unless-stopped
     depends_on:
-      # Waits for the API healthcheck, so the first page load already has a model.
       api:
         condition: service_healthy
     environment:
       TBSENTINEL_API_URL: http://api:8000
-      # Put TBSENTINEL_USERNAME / TBSENTINEL_PASSWORD in a .env file next to this
-      # file to replace the shipped demo credentials. See docs/AUTHENTICATION.md.
       TBSENTINEL_USERNAME: ${TBSENTINEL_USERNAME:-admin}
       TBSENTINEL_PASSWORD: ${TBSENTINEL_PASSWORD:-tbsentinel2026}
     ports:
       - "127.0.0.1:8501:8501"
     volumes:
-      # Patient records (SQLite) survive `docker compose down` and stay inspectable
-      # on the host at data/patient_records/assessments.db.
       - ./data/patient_records:/app/data/patient_records
-    restart: unless-stopped
+    healthcheck:
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+# ---------------------------------------------------------------------------
+# Volumes
+# ---------------------------------------------------------------------------
+volumes:
+  postgres_data:
+    driver: local
+  minio_data:
+    driver: local

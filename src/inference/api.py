@@ -1,12 +1,3 @@
-"""FastAPI backend for the TBSentinel Clinical Decision Support System.
-
-The served task is driven by the checkpoint: ``multiclass_efficientnet_b3_best.pt``
-answers Normal / TB / Pneumonia, and the binary TB models still work if the
-inference configuration points at them. Responses are class-agnostic —
-``predicted_class_name`` plus the full probability map — so the dashboard adapts
-to whatever the model serves.
-"""
-
 from __future__ import annotations
 
 import base64

@@ -51,11 +51,17 @@ RUN pip install --no-cache-dir -r requirements-api.txt
 
 COPY configs ./configs
 COPY src ./src
+COPY scripts ./scripts
+COPY alembic ./alembic
+COPY alembic.ini ./alembic.ini
+COPY docker/entrypoint-api.sh /app/entrypoint.sh
 
-# Build-time dependency check: importing the app resolves every package the server
-# needs at start-up, so a missing dependency fails the build here with a clear
-# error instead of surfacing as a 500 during a demo.
-RUN python -c "import src.inference.api as api; print('inference API import OK:', api.app.title)"
+RUN chmod +x /app/entrypoint.sh && chown -R appuser:appuser /app
+
+# Build-time dependency check: importing the full server resolves every package
+# the API needs at start-up, so a missing dependency fails the build here with
+# a clear error instead of surfacing as a 500 during a demo.
+RUN python -c "import src.server as s; print('server import OK:', s.app.title)"
 
 # Inside a container the service has to listen on all interfaces for the published
 # port to reach it. Only 127.0.0.1 on the host is published by docker-compose.yml,
@@ -69,4 +75,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"
 
-CMD ["python", "-m", "src.inference.main"]
+ENTRYPOINT ["/app/entrypoint.sh"]

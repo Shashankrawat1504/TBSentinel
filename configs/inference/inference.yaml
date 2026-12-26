@@ -5,24 +5,25 @@
 # (0 = normal, 1 = tb, 2 = pneumonia for the multi-class model).
 
 # Model selection
-model_type: multiclass  # multiclass (normal/tb/pneumonia) or binary_tb
+model_type: multiclass  # multiclass: Normal / TB / Pneumonia 3-class classifier
 
-# Model paths, relative to the project root or absolute.
+# Multiclass model: trained on TBX11K + Pneumonia dataset
+#   class_to_index: {normal: 0, tb: 1, pneumonia: 2}
+#   val macro_f1: 0.957 | TB recall: 100% | normal F1: 0.946 | pneumonia F1: 0.925
+#   confusion matrix: [[929,0,35],[0,120,0],[71,0,650]] (1805 val samples)
 checkpoint_path: ${paths.checkpoints_dir}/multiclass_efficientnet_b3_best.pt
 
-# Alternative checkpoints kept from the earlier phases:
-#   binary TB baseline: ${paths.checkpoints_dir}/tb_efficientnet_b3_best.pt
+# Alternative checkpoints:
+#   binary TB only:     ${paths.checkpoints_dir}/tb_efficientnet_b3_best.pt
 #   federated FedAvg:   ${paths.checkpoints_dir}/tb_federated_fedavg_best.pt
 #   federated FedProx:  ${paths.checkpoints_dir}/tb_federated_fedprox_best.pt
-# Switching back to a binary checkpoint only requires changing this path and
-# ``class_names`` below.
 
 # Runtime settings
 device: auto  # auto, cuda, or cpu
 image_size: 300
 confidence_threshold: 0.5
 
-# Class names in model output order.
+# Class names MUST match checkpoint class_to_index exactly.
 class_names:
   - normal
   - tb
